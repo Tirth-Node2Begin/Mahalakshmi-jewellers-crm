@@ -204,6 +204,9 @@ final class BillingRepository
         $invoice['metal_total'] = round($metal, 2);
         $invoice['making_total'] = round($making, 2);
         $invoice['discount_total'] = round($discount, 2);
+        // the visible total is rebuilt from the visible lines alone, so the
+        // whole-bill discount plays no part in it
+        $invoice['bill_discount'] = 0.0;
         $invoice['tax_total'] = round($tax, 2);
         $invoice['cgst'] = round($cgst, 2);
         $invoice['sgst'] = round($sgst, 2);

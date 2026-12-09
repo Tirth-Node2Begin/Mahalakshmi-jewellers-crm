@@ -598,7 +598,7 @@ function paySalary(int $itemId, array $body, AuthUser $user): void
             vdate: (string) $data['payment_date'],
             entries: [
                 ['ledger_id' => Ledgers::expenseCategory($categoryId), 'dr' => $amount],
-                ['ledger_id' => Ledgers::forPaymentMode((string) $data['payment_mode'], $data['bank_account_id'] !== null ? (int) $data['bank_account_id'] : null), 'cr' => $amount],
+                ['ledger_id' => Ledgers::forPaymentMode((string) $data['payment_mode'], $data['bank_account_id'] !== null ? (int) $data['bank_account_id'] : null, 'out'), 'cr' => $amount],
             ],
             narration: 'Salary ' . $employeeName . ' - ' . $item['pay_period'],
             refType: 'expense',

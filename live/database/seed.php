@@ -377,7 +377,8 @@ $ledger = static function (
 };
 
 $ledger($gCashBank,   'Cash in Hand',            'cash');
-$ledger($gCashBank,   'Bank Account',            'bank');
+$ledger($gCashBank,   'Bank Account',            'bank');          // catch-all when no account is chosen
+$ledger($gCashBank,   'Cheques in Hand',         'cheques_in_hand'); // received, not yet cleared
 $ledger($gInventory,  'Inventory — Gold',        'inventory', 'gold');
 $ledger($gInventory,  'Inventory — Silver',      'inventory', 'silver');
 $ledger($gInventory,  'Inventory — Platinum',    'inventory', 'platinum');

@@ -22,6 +22,19 @@ final class RateFeedService
     /** Nothing older than this is worth staging — a bill needs today's rate. */
     private const MAX_BACKFILL_DAYS = 2;
 
+    /**
+     * AUTOMATIC FETCH — the Rates page checking for itself when it is opened.
+     *
+     * The scheduled cron is the real mechanism; this is the safety net for the
+     * mornings it has not run, is not installed (a shared host without cron),
+     * or ran before IBJA published. Two gaps keep it from leaning on a free
+     * public site: nothing is fetched twice within a quarter of an hour, and
+     * once today's own publication has been read, nothing for three hours —
+     * long enough to pick up IBJA's afternoon rate on the next page open.
+     */
+    private const AUTO_MIN_GAP_SECONDS = 15 * 60;
+    private const AUTO_PUBLISHED_GAP_SECONDS = 3 * 60 * 60;
+
     // -----------------------------------------------------------------------
     // FETCH
     // -----------------------------------------------------------------------
@@ -66,6 +79,52 @@ final class RateFeedService
     }
 
     /**
+     * Why an automatic fetch should not run right now, or null to go ahead.
+     *
+     * A person pressing "Fetch now" is never throttled — they have a reason,
+     * and it is one click. This governs only the unattended check the Rates page
+     * makes on open, which could otherwise hit IBJA once per page view.
+     */
+    public static function autoFetchSkipReason(string $rateDate): ?string
+    {
+        if (!self::isEnabled()) {
+            return 'The rate feed is switched off in Settings.';
+        }
+        if ($rateDate !== date('Y-m-d')) {
+            return 'Rates are only fetched automatically for today.';
+        }
+
+        $last = Database::fetchOne(
+            'SELECT TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age_seconds
+               FROM rate_feed_runs
+              WHERE source = :s AND run_date = :d
+              ORDER BY id DESC LIMIT 1',
+            ['s' => IbjaSource::NAME, 'd' => $rateDate]
+        );
+        if ($last === null) {
+            return null;
+        }
+
+        $age = (int) $last['age_seconds'];
+        if ($age < self::AUTO_MIN_GAP_SECONDS) {
+            return 'The rates were checked a few minutes ago.';
+        }
+
+        // A quote with a real session (AM/PM) means IBJA's own table for today
+        // has been read — not a figure carried over from its last publication.
+        $published = Database::fetchValue(
+            "SELECT id FROM rate_feed_quotes
+              WHERE source = :s AND rate_date = :d AND session <> :carried LIMIT 1",
+            ['s' => IbjaSource::NAME, 'd' => $rateDate, 'carried' => IbjaSource::CARRIED_SESSION]
+        );
+        if ($published !== null && $age < self::AUTO_PUBLISHED_GAP_SECONDS) {
+            return 'Today\'s published rate has already been fetched.';
+        }
+
+        return null;
+    }
+
+    /**
      * Map → check → write staged quotes. Returns how many rows were staged.
      * @param array<string,mixed> $cbicBand
      */
@@ -86,6 +145,9 @@ final class RateFeedService
         $flags = SanityCheck::run($mapped, $rateDate, [
             'cbic' => $cbicBand,
             'token_repeated' => self::tokenRepeated($result->source, $result->token, $rateDate),
+            // set when the source had not published for this day yet, so the
+            // quotes are its last published figures carried forward
+            'published_on' => $result->meta['published_on'] ?? null,
         ]);
 
         return (int) Database::transaction(static function () use ($result, $rateDate, $mapped, $flags, $trigger, $userId): int {
@@ -102,19 +164,29 @@ final class RateFeedService
                          session, derived_from, status, flags, fetched_at)
                      VALUES (:run, :src, :d, :p, :rate, :label, :raw, :unit, :sess, :derived, \'staged\', :flags, NOW())
                      ON DUPLICATE KEY UPDATE
+                        -- ORDER MATTERS — ON DUPLICATE KEY UPDATE assigns left to
+                        -- right, so everything that must read the OLD row is
+                        -- settled first and the new values are written after it.
+                        --
+                        -- A re-fetch revives a dismissed quote. An APPLIED quote
+                        -- is left alone while the source still says the same
+                        -- number: that rate is already stamped on the day\'s
+                        -- bills. When the source later publishes a DIFFERENT
+                        -- figure (the carried morning rate replaced by IBJA\'s
+                        -- noon table, or AM by the settled PM), the quote goes
+                        -- back to waiting so a person decides whether the day\'s
+                        -- rate changes. Rewriting the number on a row still
+                        -- labelled "applied" would show a rate no bill was made
+                        -- at.
+                        status = IF(status = \'applied\'
+                                        AND ABS(rate_per_gram - VALUES(rate_per_gram)) < 0.005,
+                                    \'applied\', \'staged\'),
+                        decided_by = IF(status = \'applied\', decided_by, NULL),
+                        decided_at = IF(status = \'applied\', decided_at, NULL),
                         run_id = VALUES(run_id), rate_per_gram = VALUES(rate_per_gram),
                         raw_label = VALUES(raw_label), raw_value = VALUES(raw_value), raw_unit = VALUES(raw_unit),
                         session = VALUES(session), derived_from = VALUES(derived_from), flags = VALUES(flags),
-                        fetched_at = NOW(),
-                        -- A re-fetch revives a dismissed quote but must NOT undo an
-                        -- applied one: that rate is already stamped on the day\'s bills.
-                        -- ORDER MATTERS — ON DUPLICATE KEY UPDATE assigns left to
-                        -- right, so decided_by/decided_at must be settled while
-                        -- `status` still holds the OLD value. Assigning status
-                        -- first would make the two lines below read the new one.
-                        decided_by = IF(status = \'applied\', decided_by, NULL),
-                        decided_at = IF(status = \'applied\', decided_at, NULL),
-                        status = IF(status = \'applied\', \'applied\', \'staged\')',
+                        fetched_at = NOW()',
                     [
                         'run' => $runId,
                         'src' => $result->source,
@@ -356,7 +428,7 @@ final class RateFeedService
         return Database::insert('rate_feed_runs', [
             'source' => $result->source,
             'run_date' => $rateDate,
-            'trigger_type' => $trigger === 'manual' ? 'manual' : 'cron',
+            'trigger_type' => \in_array($trigger, ['manual', 'auto'], true) ? $trigger : 'cron',
             'status' => $result->status,
             'http_status' => $result->httpStatus,
             'quote_count' => $quoteCount,

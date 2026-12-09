@@ -83,7 +83,11 @@ if (!($cbic['available'] ?? false)) {
 
 // ---------------------------------------------------------------------------
 echo "\n4. Sanity checks\n";
-$flags = SanityCheck::run($mapped, $date, ['cbic' => $cbic, 'token_repeated' => false]);
+$flags = SanityCheck::run($mapped, $date, [
+    'cbic' => $cbic,
+    'token_repeated' => false,
+    'published_on' => $result->meta['published_on'] ?? null,
+]);
 $blocking = 0;
 if ($flags === []) {
     echo "   All clean.\n";
