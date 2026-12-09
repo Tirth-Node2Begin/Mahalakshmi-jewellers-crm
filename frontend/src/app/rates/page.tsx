@@ -77,6 +77,38 @@ export default function RatesPage() {
     return map;
   }, [data, date]);
 
+  /**
+   * The page checks for itself when it opens: a shop that bills at 9 am should
+   * find the rate boxes filled, not a button to remember. The server decides
+   * whether to actually go out to IBJA (it throttles, and skips once today's
+   * published rate is in), so this stays quiet — no toast, no error. Pressing
+   * Fetch now is still the way to force a check.
+   */
+  const autoFetchedFor = useRef<string | null>(null);
+  const autoFetch = useMutation({
+    mutationFn: () => ratesApi.feedAutoFetch(date),
+    onSuccess: (r) => {
+      if (!r.checked || (r.staged ?? 0) === 0) return;
+      hydratedFor.current = null; // let the new quotes fill the boxes
+      void queryClient.invalidateQueries({ queryKey: ["rates"] });
+    },
+    // Deliberately silent: nobody asked for this fetch, so nobody should be
+    // interrupted when a benchmark site is slow. The Fetch now button reports.
+    onError: () => undefined,
+  });
+
+  useEffect(() => {
+    if (!data?.feed?.enabled) return;
+    if (date !== localDateString()) return;         // only ever for today
+    if (autoFetchedFor.current === date) return;    // once per day per visit
+    if (data.rates_set) return;                     // the day is already priced
+    if (data.feed.quotes.some((q) => q.status === "staged")) return; // boxes filled
+    autoFetchedFor.current = date;
+    autoFetch.mutate();
+    // autoFetch is a stable mutation object; the ref above is what guards repeats
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, date]);
+
   const fetchNow = useMutation({
     mutationFn: () => ratesApi.feedFetch(date),
     onSuccess: (r) => {
@@ -142,6 +174,9 @@ export default function RatesPage() {
           <Button variant="secondary" size="sm" loading={fetchNow.isPending} onClick={() => fetchNow.mutate()}>
             <Download className="h-4 w-4" aria-hidden /> Fetch now
           </Button>
+        ) : null}
+        {autoFetch.isPending ? (
+          <span className="text-sm text-muted-foreground">Checking today's rate…</span>
         ) : null}
         <div className="ml-auto flex items-center gap-2">
           <Label htmlFor="rate-date" className="mb-0">
@@ -319,7 +354,17 @@ function RateFeedNotice({
 
   // Anything the sanity checks flagged is stated here rather than buried, since
   // this is the last screen before the rate goes onto a bill.
-  const warnings = quotes.flatMap((q) => q.flags.map((f) => ({ ...f, name: `${q.metal} ${q.code}` })));
+  // Some findings are about the fetch as a whole — "IBJA has not published for
+  // today yet" is true of all six rates at once — so the same sentence arrives
+  // on every quote. Said six times it reads like six problems; said once it
+  // reads like what it is.
+  const warnings = [
+    ...new Map(
+      quotes
+        .flatMap((q) => q.flags.map((f) => ({ ...f, name: `${q.metal} ${q.code}` })))
+        .map((w) => [`${w.code}|${w.message}`, w]),
+    ).values(),
+  ];
   const blocking = warnings.filter((w) => w.severity === "block");
 
   return (

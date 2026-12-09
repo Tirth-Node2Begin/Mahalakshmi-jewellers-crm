@@ -112,6 +112,49 @@ switch ($action) {
         ]);
     }
 
+    case 'feed_autofetch': {
+        // The Rates page checking for itself when it opens, so the morning does
+        // not depend on someone remembering to press Fetch now — or on a cron
+        // the shared host may not have. Same code path, same staging, same
+        // approval step; only the throttle and the quiet answer differ, because
+        // this runs without anybody asking for it.
+        requirePermission('rates.feed');
+        $data = Validator::validate($body, ['date' => 'nullable|date']);
+        $date = $data['date'] ?? date('Y-m-d');
+
+        $skip = RateFeedService::autoFetchSkipReason($date);
+        if ($skip !== null) {
+            Response::success(['staged' => 0, 'checked' => false, 'message' => $skip]);
+        }
+
+        try {
+            RateFeedService::assertFetchableDate($date);
+            $result = RateFeedService::fetch($date, 'auto', $user->id);
+        } catch (\RuntimeException $e) {
+            // An automatic check never shouts. It records nothing the user has
+            // to act on; the Fetch now button is there to produce a real error.
+            Response::success(['staged' => 0, 'checked' => false, 'message' => $e->getMessage()]);
+        }
+
+        $staged = (int) $result['staged'];
+        $why = null;
+        foreach ($result['sources'] as $src) {
+            if ($src['source'] !== 'cbic' && ($src['message'] ?? null) !== null) {
+                $why = (string) $src['message'];
+                break;
+            }
+        }
+
+        Response::success([
+            'staged' => $staged,
+            'checked' => true,
+            'message' => $staged > 0
+                ? $staged . ' rate' . ($staged === 1 ? '' : 's') . " filled in from IBJA. Check, then press Save Today's Rates."
+                : ($why ?? 'No rates were published for that day.'),
+            'feed' => RateFeedService::status($date),
+        ]);
+    }
+
     case 'feed_apply': {
         requirePermission('rates.set');
         $data = Validator::validate($body, [

@@ -25,7 +25,7 @@ export interface RateHistoryRow {
 
 /** A sanity finding attached to a fetched rate. `block` keeps it out of Apply-all. */
 export interface RateFeedFlag {
-  code: "move" | "ordering" | "ratio" | "envelope" | "stale_token" | "cbic" | string;
+  code: "move" | "ordering" | "ratio" | "envelope" | "stale_token" | "carried" | "cbic" | string;
   message: string;
   severity: "warn" | "block";
 }
@@ -69,7 +69,7 @@ export interface RateFeedStatus {
     message: string | null;
     quote_count: number;
     created_at: string;
-    trigger_type: "cron" | "manual";
+    trigger_type: "cron" | "manual" | "auto";
   } | null;
   cbic: {
     available: boolean;
@@ -89,6 +89,14 @@ export interface RatesResponse {
   history: RateHistoryRow[];
   /** null when the user lacks rates.feed */
   feed: RateFeedStatus | null;
+}
+
+export interface RateFeedAutoFetchResponse {
+  /** false when the server skipped the fetch (throttled, feed off, past date) */
+  checked: boolean;
+  staged: number;
+  message: string;
+  feed?: RateFeedStatus;
 }
 
 export interface RateFeedActionResponse {
@@ -111,6 +119,13 @@ export const ratesApi = {
 
   /** Pull the published benchmark rates now instead of waiting for the morning cron. */
   feedFetch: (date: string) => api.post<RateFeedActionResponse>("rates.php", { action: "feed_fetch", date }),
+  /**
+   * The quiet check the page makes when it opens. The server throttles it and
+   * answers `checked: false` when it decided not to go out to the source, so
+   * this never produces an error the user has to deal with.
+   */
+  feedAutoFetch: (date: string) =>
+    api.post<RateFeedAutoFetchResponse>("rates.php", { action: "feed_autofetch", date }),
   /** Omit `purityIds` to apply everything that is not flagged as needing a check. */
   feedApply: (date: string, purityIds?: number[]) =>
     api.post<RateFeedActionResponse>("rates.php", {

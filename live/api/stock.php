@@ -234,11 +234,31 @@ switch ($action) {
 
         Database::transaction(static function () use ($itemId, $direction, $qty, $weight, $data, $user): void {
             $item = Database::fetchOne(
-                'SELECT id, item_code, metal, tracking, status FROM inventory_items WHERE id = :id FOR UPDATE',
+                'SELECT id, item_code, item_type, metal, tracking, status
+                   FROM inventory_items WHERE id = :id FOR UPDATE',
                 ['id' => $itemId]
             );
             if ($item === null) {
                 throw new RuntimeException('Item not found.');
+            }
+
+            // A tagged piece is ONE physical item, so it can never hold a pile of
+            // pieces. Letting an adjustment add qty 6 to a tagged piece left the
+            // ledger saying six were on the shelf while the piece itself was sold,
+            // and carried phantom stock value in the books.
+            if ($item['tracking'] === 'tagged') {
+                if ($direction === 'in') {
+                    throw new DomainException(
+                        'A tagged piece cannot be added by adjustment — record it as opening stock or a purchase.'
+                    );
+                }
+                $available = StockService::availability($itemId);
+                if ($available['weight'] <= 0.0005) {
+                    throw new DomainException('That piece is not in stock.');
+                }
+                // written off whole, never in slices
+                $qty = 1.0;
+                $weight = $available['weight'];
             }
 
             $currentCostPerGram = StockService::avgCostPerGram($itemId);
@@ -265,9 +285,7 @@ switch ($action) {
             // value the correction so the books follow the stock
             $voucherId = null;
             if ($value > 0.005) {
-                $inventoryLedger = $item['metal'] !== null
-                    ? Ledgers::system('inventory', (string) $item['metal'])
-                    : Ledgers::system('old_metal');
+                $inventoryLedger = Ledgers::inventoryForItem($item['item_type'], $item['metal']);
                 $lossLedger = Ledgers::system('stock_adjust');
 
                 $voucherId = VoucherService::post(
@@ -327,13 +345,22 @@ switch ($action) {
         $value = (float) $data['value'];
 
         Database::transaction(static function () use ($itemId, $data, $weight, $value, $user): void {
-            $item = Database::fetchOne('SELECT id, metal FROM inventory_items WHERE id = :id', ['id' => $itemId]);
+            $item = Database::fetchOne(
+                'SELECT id, item_type, metal, tracking FROM inventory_items WHERE id = :id',
+                ['id' => $itemId]
+            );
             if ($item === null) {
                 throw new RuntimeException('Item not found.');
             }
-            $inventoryLedger = $item['metal'] !== null
-                ? Ledgers::system('inventory', (string) $item['metal'])
-                : Ledgers::system('old_metal');
+            $openingQty = (float) ($data['qty'] ?? 1);
+            if ($item['tracking'] === 'tagged') {
+                $openingQty = 1.0;   // one piece, whatever was typed
+                $already = StockService::availability($itemId);
+                if ($already['qty'] > 0.0005 || $already['weight'] > 0.0005) {
+                    throw new DomainException('That piece is already in stock.');
+                }
+            }
+            $inventoryLedger = Ledgers::inventoryForItem($item['item_type'], $item['metal']);
 
             $voucherId = VoucherService::post(
                 vtype: 'opening',
@@ -352,7 +379,7 @@ switch ($action) {
                 itemId: $itemId,
                 direction: 'in',
                 reason: 'opening',
-                qty: (float) ($data['qty'] ?? 1),
+                qty: $openingQty,
                 weight: $weight,
                 value: $value,
                 ratePerGram: $weight > 0 ? round($value / $weight, 2) : null,

@@ -671,7 +671,7 @@ step('Expenses', function () use ($user, $ago): string {
 // ------------------------------------------------------------------ stock adjustment
 step('Stock adjustment (shortage)', function () use ($user): string {
     $item = Database::fetchOne(
-        "SELECT id, metal FROM inventory_items
+        "SELECT id, item_type, metal FROM inventory_items
           WHERE tracking = 'bulk' AND current_stock > 5 AND metal = 'silver' ORDER BY id DESC LIMIT 1"
     );
     if ($item === null) {
@@ -691,7 +691,7 @@ step('Stock adjustment (shortage)', function () use ($user): string {
                 vdate: date('Y-m-d'),
                 entries: [
                     ['ledger_id' => \CRM\Accounting\Ledgers::system('stock_adjust'), 'dr' => $value],
-                    ['ledger_id' => \CRM\Accounting\Ledgers::system('inventory', (string) $item['metal']), 'cr' => $value],
+                    ['ledger_id' => \CRM\Accounting\Ledgers::inventoryForItem($item['item_type'] ?? null, $item['metal'] ?? null), 'cr' => $value],
                 ],
                 narration: 'Stock adjustment — physical count shortage',
                 refType: 'stock_adjustment',

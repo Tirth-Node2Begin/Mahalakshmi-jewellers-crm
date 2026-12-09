@@ -20,6 +20,8 @@ use CRM\Database\Database;
  *   ratio       — gold priced below silver, or a metal ratio far off its norm
  *   envelope    — a per-gram figure outside any plausible range for that metal,
  *                 which is what a units change (per 10 g → per g) looks like
+ *   carried     — the source has not published for this day yet, so these are
+ *                 its last published figures, dated
  *   stale_token — the source republished nothing since the last run
  *   cbic        — outside the government tariff-value band, when one is on record
  *
@@ -52,6 +54,7 @@ final class SanityCheck
         $previous = self::previousRates(array_keys($mapped), $rateDate);
         $cbic = $context['cbic'] ?? null;
         $tokenRepeated = (bool) ($context['token_repeated'] ?? false);
+        $publishedOn = isset($context['published_on']) ? (string) $context['published_on'] : null;
 
         $flags = [];
         foreach ($mapped as $purityId => $row) {
@@ -121,8 +124,27 @@ final class SanityCheck
             $flags[$purityId][] = $flag;
         }
 
-        // 6. nothing new published since the last run — applies to every quote
-        if ($tokenRepeated) {
+        // 6. carried forward — the source had not published for this day yet, so
+        // these are its last published figures. Not an error and not a parser
+        // problem: it is how a shop that opens before noon prices its counter.
+        // It is flagged on every quote so nobody applies it thinking it is
+        // today's, and it never blocks — the whole point is that it is usable.
+        if ($publishedOn !== null && $publishedOn !== '' && $publishedOn < $rateDate) {
+            $note = self::flag(
+                'carried',
+                sprintf('Not published for %s yet — this is the rate IBJA published on %s. Check it against the market before saving.',
+                    date('j M', (int) strtotime($rateDate)), date('j M Y', (int) strtotime($publishedOn))),
+                self::SEVERITY_WARN
+            );
+            foreach (array_keys($mapped) as $purityId) {
+                $flags[$purityId][] = $note;
+            }
+        }
+
+        // 7. nothing new published since the last run — applies to every quote
+        // (silent when the quotes already say they were carried forward: one
+        // explanation is help, two saying the same thing is noise)
+        if ($tokenRepeated && $publishedOn === null) {
             $note = self::flag(
                 'stale_token',
                 'The source has not published a new rate since the last fetch — these may be the previous session\'s numbers.',

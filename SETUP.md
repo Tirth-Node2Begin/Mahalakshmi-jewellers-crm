@@ -50,6 +50,10 @@ mysql -u root -p jewellers_crm < database/migrations/2026_08_04_rate_feed.sql
 # discount_total becomes the TOTAL discount), plus the Cheques in Hand ledger
 # so a received cheque is not treated as banked before it clears.
 mysql -u root -p jewellers_crm < database/migrations/2026_11_23_billing_accounting_fixes.sql
+
+# rate feed: lets a run be logged as `auto` — the Rates page fetching for itself
+# when it is opened and today has no rate yet (see §8).
+mysql -u root -p jewellers_crm < database/migrations/2026_12_09_rate_feed_auto.sql
 ```
 
 After that migration, check for tagged pieces corrupted by the old stock-adjustment
@@ -186,7 +190,11 @@ curl -s "https://your-host/api/cron/fetch_rates.php?key=<CRON_KEY>"
 
 **Where the numbers come from.** No Government of India site publishes a daily retail metal rate — the only government figure is CBIC's *fortnightly customs tariff value* for gold and silver (USD, an import valuation, no platinum). So the rate itself comes from **IBJA** (`ibjarates.com`), the national trade benchmark that Income-Tax gold valuation and the RBI's Sovereign Gold Bond price are both derived from. IBJA publishes gold 999/995/916/750/585, silver 999 and platinum 999; purities it does not publish (sterling 925, platinum 950) are worked out pro-rata and labelled as such on the review card.
 
-**Safety checks.** Every staged rate is checked for a day-over-day jump beyond `rate_feed_max_move_pct` (default 8%), a purity priced above a purer one, an implausible per-gram figure (which is what a units change at the source looks like), a gold:silver ratio outside 15–150, and a source that has republished nothing since the last run. Anything that fails hard is held out of **Apply all** and has to be ticked individually.
+**When the page is opened and today has no rate.** The Rates page fetches for itself, once, without anyone pressing a button — the net for a morning when the cron has not run, is not installed, or ran before IBJA published. The server throttles it: nothing goes out to IBJA twice within 15 minutes, or at all for three hours once today's own published table has been read. **Fetch now** is never throttled.
+
+**Before IBJA publishes (they put the table up around noon).** The fetch falls back to IBJA's own published history — the AM and PM tables printed under their live rate panel — and fills the boxes with **the rate IBJA last published, labelled with the date it was published on**. A shop that opens at 9 am prices its counter off the last published rate, so this is the number it would use anyway; it is a real published figure, never an estimate, and like every fetched rate it only reaches a bill when someone presses Save. Those tables carry **every purity IBJA publishes — gold 999/995/916/750/585, silver 999 and platinum 999** — so the whole counter is priced, platinum included; the later publication of the two (PM over AM) wins. Columns are matched by their header text, never by position. If the tables cannot be read, the chart series behind them is the last resort (gold and silver only). A rate more than ten days old is refused outright.
+
+**Safety checks.** Every staged rate is checked for a day-over-day jump beyond `rate_feed_max_move_pct` (default 8%), a purity priced above a purer one, an implausible per-gram figure (which is what a units change at the source looks like), a gold:silver ratio outside 15–150, a source that has republished nothing since the last run, and — when the figures were carried from an earlier publication — a note saying which day they were published on. Anything that fails hard is held out of **Apply all** and has to be ticked individually.
 
 **Optional government cross-check.** Paste the latest CBIC tariff values into Settings and the check switches itself on:
 
